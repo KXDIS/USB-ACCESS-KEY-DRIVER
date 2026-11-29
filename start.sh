@@ -1,4 +1,9 @@
-#!/bin/bash
+#check if already running
+if pgrep -x usbkeyd > /dev/null; then
+    echo "Protection is already running"
+    exit 0
+fi
+
 make 
 make daemon 
 
@@ -24,7 +29,7 @@ done < "$config_file"
 if [[ -z $VID || -z $PID || -z $SERIAL ]]; then
     echo "Missing VID, PID, or SERIAL in $config_file" >&2
 elif sudo insmod usbkey.ko vid="$VID" pid="$PID" serial="$SERIAL"; then
-    ./usbkeyd &
+    ./usbkeyd "$VID" "$PID" "$SERIAL" &
 fi
 
 

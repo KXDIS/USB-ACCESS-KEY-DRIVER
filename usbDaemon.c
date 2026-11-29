@@ -4,6 +4,9 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <sqlite3.h>
+#include <libudev.h>
+#include <stdlib.h>
+#include <sys/sysmacros.h>
 
 
 // global SIGTERM flag (while loop in main runs when stop = 0)
@@ -118,7 +121,7 @@ int read_key_state (void){
 }
 
 
-// 
+// MOUNT STATE
 int read_mount_state(unsigned int device_major, unsigned int device_minor) {
     FILE *mounts = fopen("/proc/self/mountinfo", "r");
 
@@ -155,7 +158,60 @@ int read_mount_state(unsigned int device_major, unsigned int device_minor) {
     return mounted;
 }
 
+// check if the configured USB drive or one of its partitions is mounted
+int read_usb_mount_state(struct udev *udev, unsigned long vid,
+                         unsigned long pid, const char *serial){
+    struct udev_enumerate *devices = udev_enumerate_new(udev);
+    if (devices == NULL) {
+        return -1;
+    }
 
+    // get the disks and partitions
+    if (udev_enumerate_add_match_subsystem(devices, "block") < 0 ||
+        udev_enumerate_scan_devices(devices) < 0) {
+        udev_enumerate_unref(devices);
+        return -1;
+    }
+
+    int mounted = 0;
+    struct udev_list_entry *entry;
+
+    udev_list_entry_foreach(entry, udev_enumerate_get_list_entry(devices)) {
+        const char *path = udev_list_entry_get_name(entry);
+        struct udev_device *block = udev_device_new_from_syspath(udev, path);
+        if (block == NULL) {
+            continue;
+        }
+
+        // find the USB parent for this disk or partition
+        struct udev_device *usb =
+            udev_device_get_parent_with_subsystem_devtype(block, "usb", "usb_device");
+
+        if (usb != NULL) {
+            const char *vendor = udev_device_get_sysattr_value(usb, "idVendor");
+            const char *product = udev_device_get_sysattr_value(usb, "idProduct");
+            const char *key_serial = udev_device_get_sysattr_value(usb, "serial");
+
+            if (vendor && product && key_serial &&
+                strtoul(vendor, NULL, 16) == vid &&
+                strtoul(product, NULL, 16) == pid &&
+                strcmp(key_serial, serial) == 0) {
+
+                dev_t number = udev_device_get_devnum(block);
+                mounted = read_mount_state(major(number), minor(number));
+            }
+        }
+
+        udev_device_unref(block);
+
+        if (mounted != 0) {
+            break;
+        }
+    }
+
+    udev_enumerate_unref(devices);
+    return mounted;
+}
 
 // UNLOCK FILES
 void unlock_files(int entry_count){
@@ -183,7 +239,16 @@ void lock_files(int entry_count){
 
 
 // MAIN
-int main (void){
+int main (int argc, char *argv[]){
+
+    if (argc != 4) {
+    fprintf(stderr, "DAEMON: Expected VID, PID, and serial\n");
+    return 1;
+    }
+
+    unsigned long vid = strtoul(argv[1], NULL, 16);
+    unsigned long pid = strtoul(argv[2], NULL, 16);
+    const char *serial = argv[3];
 
     // handle locking on program shutdown (used at bottom of main)
     struct sigaction action = {0};
@@ -198,6 +263,12 @@ int main (void){
         fprintf(stderr, "DAEMON: FAILED TO LOAD PROTECTED PATHS, STARTUP ABORTED\n");
         return 1;
     }
+
+    struct udev *udev = udev_new();
+    if (udev == NULL) {
+    fprintf(stderr, "DAEMON: Could not start udev\n");
+    return 1;
+    }
     
 
     // TEMPORARY - lock when run - for testing
@@ -209,7 +280,10 @@ int main (void){
 
     while (!stop) {
         int key_state = read_key_state();
-        int mount_state = read_mount_state(8, 17);
+        int mount_state = 0;
+        if (key_state == 1) {
+            mount_state = read_usb_mount_state(udev, vid, pid, serial);
+        }
         int access_allowed = (key_state == 1 && mount_state == 1);
 
         if (access_allowed != last_access_allowed) {
@@ -231,6 +305,7 @@ int main (void){
     // lock files on exit
     printf("DAEMON: SIGTERM recieved, locking files and shutting down...\n");
     lock_files(entry_count);
+    udev_unref(udev);
 
     return 0;
 
