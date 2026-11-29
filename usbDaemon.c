@@ -28,61 +28,72 @@ typedef struct {
 // initialize FileEntry array (global)
 static FileEntry entries[100];
 
-//fill FileEntry array with CONFIG_FILE values for reuse
+//fill FileEntry array with sqlite database values for reuse
 int load_file_entries(){
-    //open and read the file in the CONFIG_FILE variable
-    FILE *config = fopen(CONFIG_FILE, "r");
     
-    //if can't open file print error
-    if (config == NULL) {
-        perror("FILE: Error opening file\n");
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    // open the db file
+    int rc1= sqlite3_open_v2("permissions.db", &db, SQLITE_OPEN_READONLY, NULL);    
+
+    if (rc1!= SQLITE_OK) {
+        fprintf(stderr, "Cannot open database: %s\n", sqlite3_errmsg(db));
+        sqlite3_close(db);
         return -1;
     }
 
-    //create line variable (array of chars)
-    char line [256];
+    // create and prepare the query
+    const char *sql = "SELECT path, original_mode FROM protected_targets";
+    int rc2 = sqlite3_prepare_v2(db, sql,-1, &stmt, NULL);
+
+    if (rc2 != SQLITE_OK) {
+        fprintf(stderr, "Failed to prepare statement: %s\n", sqlite3_errmsg(db));
+        sqlite3_close(db);
+        return -1;
+    }
+    
+    // walk through database rows and copy to array
+    int rc3;
     int i = 0;
-    //walk through the file one line at a time
-    while (fgets(line, sizeof(line), config) != NULL) {
+    while ((rc3 = sqlite3_step(stmt)) == SQLITE_ROW) {
         
-        // clean line input
-        if (strchr(line, '\n') == NULL && !feof(config)) {
-            fprintf(stderr, "FILE: Path too long, skipping line\n");
-            int ch;
-            while ((ch = fgetc(config)) != '\n' && ch != EOF); // Flush rest of line
-            continue;
-        }
-
-        // strip trailing newline ('\n') and return ('\r')
-        line[strcspn(line, "\r\n")] = '\0';
-
-        // skip empty lines or comment lines starting with '#'
-        if (line[0] == '\0' || line[0] == '#') {
-            continue;
-        }
-        //checks if array is out of space
         if (i > 99) {
             fprintf(stderr, "FILE: Too many paths in %s (maximum 100)\n", CONFIG_FILE);
-            fclose(config);
+            sqlite3_finalize(stmt);
+            sqlite3_close(db);
             return -1;
         }
-        struct stat file_info;
-        if (stat(line, &file_info) == -1) {
-            perror(line);
-            fclose(config);
-            return -1;
-        }
-        //writes to the entries struct array
-        strcpy(entries[i].path, line);
-        entries[i].mode = file_info.st_mode;
-        i++;
-
         
-    }
+        // path empty or too big
+        const unsigned char *path = sqlite3_column_text(stmt, 0);
+        int path_length = sqlite3_column_bytes(stmt, 0);
+        if (path == NULL || path_length == 0 || (size_t)path_length >= sizeof entries[i].path) {
+            fprintf(stderr, "Invalid path in protected_targets at row %d\n", i + 1);
+            sqlite3_finalize(stmt);
+            sqlite3_close(db);
+            return -1;
+        }
+        // copy path to array
+        strcpy(entries[i].path, path);
 
-    fclose(config);
-    return i;
+        // copy mode to array
+        entries[i].mode = sqlite3_column_int(stmt, 1);
+        
+        i++;
+        }
+        if (rc3 != SQLITE_DONE) {
+            fprintf(stderr, "Failed to read protected_targets: %s\n", sqlite3_errmsg(db));
+            sqlite3_finalize(stmt);
+            sqlite3_close(db);
+            return -1;
+        }
+
+        sqlite3_finalize(stmt);
+        sqlite3_close(db);
+        return i;
 }
+
 
 // READ KEY STATE
 int read_key_state (void){
@@ -105,6 +116,46 @@ int read_key_state (void){
     return c == 'Y';
 
 }
+
+
+// 
+int read_mount_state(unsigned int device_major, unsigned int device_minor) {
+    FILE *mounts = fopen("/proc/self/mountinfo", "r");
+
+    if (mounts == NULL) {
+        perror("DAEMON: Error opening mountinfo");
+        return -1;
+    }
+
+    char *line = NULL;
+    size_t line_size = 0;
+    int mounted = 0;
+
+    // walk through the mounted devices one line at a time
+    while (getline(&line, &line_size, mounts) != -1) {
+        unsigned int row_major;
+        unsigned int row_minor;
+
+        // skip the first two fields and read the device number (example: 8:17)
+        int fields = sscanf(line, "%*u %*u %u:%u", &row_major, &row_minor);
+        if (fields == 2 && row_major == device_major && row_minor == device_minor) {
+            mounted = 1;
+            break;
+        }
+    }
+
+    // if the read stopped early, report the error
+    if (mounted == 0 && !feof(mounts)) {
+        perror("DAEMON: Error reading mountinfo");
+        mounted = -1;
+    }
+
+    free(line);
+    fclose(mounts);
+    return mounted;
+}
+
+
 
 // UNLOCK FILES
 void unlock_files(int entry_count){
@@ -152,47 +203,33 @@ int main (void){
     // TEMPORARY - lock when run - for testing
     lock_files(entry_count);
 
-    int last_state = -2;
+    int last_access_allowed = 0;
 
     //set loop to constantly read the state of what USB is currently inserted (until stop.sh is ran)
-    while (!stop){
-        
-        // read the key state for the following if statement
-        int state =  read_key_state();
 
-        if(state != last_state){ 
-            if (state == -1){
-                printf("DAEMON: KERNEL MODULE IS NOT LOADED\n");
-                
-            }else if(state == 1){
-                printf("DAEMON: KEY DETECTED, UNLOCKING FILES...\n");
-                
-            }else {
-                printf("DAEMON: KEY IS NOT INSERTED\n");
-            }
-            
-            //lock or unlock files
-            if (state == 1){
+    while (!stop) {
+        int key_state = read_key_state();
+        int mount_state = read_mount_state(8, 17);
+        int access_allowed = (key_state == 1 && mount_state == 1);
+
+        if (access_allowed != last_access_allowed) {
+            if (access_allowed) {
+                printf("DAEMON: KEY MOUNTED, UNLOCKING FILES...\n");
                 unlock_files(entry_count);
-                printf("DAEMON: FILES UNLOCKED\n");
-            }else{
+            } else {
+                printf("DAEMON: KEY REMOVED OR UNMOUNTED, LOCKING FILES...\n");
                 lock_files(entry_count);
-                printf("DAEMON: FILES LOCKED\n");
             }
-        
-        fflush(stdout);
 
-        //remember state for next loop iteration.
-        last_state = state;
+            last_access_allowed = access_allowed;
+            fflush(stdout);
         }
 
-        //wait another second to check again
         sleep(1);
-    
     }
 
     // lock files on exit
-    printf("DAEMON: SIGTERM recieved, shutting down\n");
+    printf("DAEMON: SIGTERM recieved, locking files and shutting down...\n");
     lock_files(entry_count);
 
     return 0;
