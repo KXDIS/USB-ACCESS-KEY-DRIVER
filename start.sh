@@ -7,12 +7,24 @@ sudo dmesg -C
 sudo -v 
 
 sudo dmesg -w | grep --line-buffered usbkey &
-./usbkeyd &
 
-# Hendricks Drive
-#sudo insmod usbkey.ko vid=0x13fe pid=0x6300 serial="07192164148CE881"
+config_file="$(dirname -- "${BASH_SOURCE[0]}")/usb.conf"
+VID=""
+PID=""
+SERIAL=""
 
-# Sawyers Drive
-sudo insmod usbkey.ko vid=0x058f pid=0x6387 serial="F8510B60"
+while IFS='=' read -r name value || [[ -n $name ]]; do
+    case "$name" in
+        VID)    VID="$value" ;;
+        PID)    PID="$value" ;;
+        SERIAL) SERIAL="$value" ;;
+    esac
+done < "$config_file"
+
+if [[ -z $VID || -z $PID || -z $SERIAL ]]; then
+    echo "Missing VID, PID, or SERIAL in $config_file" >&2
+elif sudo insmod usbkey.ko vid="$VID" pid="$PID" serial="$SERIAL"; then
+    ./usbkeyd &
+fi
 
 

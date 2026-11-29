@@ -4,7 +4,7 @@ all:
 	make -C /lib/modules/$(shell uname -r)/build M=$(PWD) modules
 
 daemon:
-	gcc -Wall -o usbkeyd usbDaemon.c
+	gcc -Wall -o usbkeyd usbDaemon.c -lsqlite3
 
 clean:
 	make -C /lib/modules/$(shell uname -r)/build M=$(PWD) clean
