@@ -1,6 +1,124 @@
 #include <gtk/gtk.h>
 #include <sqlite3.h>
 #include <sys/stat.h>
+#include <errno.h>
+#include <sys/wait.h>
+#include <glib/gstdio.h>
+
+static void refresh_folder_list(GtkListBox *folder_list) {
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    if (sqlite3_open_v2("permissions.db", &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        g_printerr("Cannot open permissions.db: %s\n", sqlite3_errmsg(db));
+        sqlite3_close(db);
+        return;
+    }
+
+    const char *sql = "SELECT path FROM protected_targets ORDER BY path";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        g_printerr("Cannot load folders: %s\n", sqlite3_errmsg(db));
+        sqlite3_close(db);
+        return;
+    }
+
+    // Clear the rows currently displayed in the window.
+    GtkWidget *row;
+    while ((row = gtk_widget_get_first_child(GTK_WIDGET(folder_list))) != NULL) {
+        gtk_list_box_remove(folder_list, row);
+    }
+
+    // Display one folder path per row.
+    int rc;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        const char *path = (const char *)sqlite3_column_text(stmt, 0);
+        GtkWidget *label = gtk_label_new(path);
+        gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+        gtk_list_box_append(folder_list, label);
+    }
+
+    if (rc != SQLITE_DONE) {
+        g_printerr("Error reading folders: %s\n", sqlite3_errmsg(db));
+    }
+
+    GtkCheckButton *check = g_object_get_data(G_OBJECT(folder_list), "folder-check");
+    if (gtk_widget_get_first_child(GTK_WIDGET(folder_list)) == NULL) {
+        gtk_check_button_set_active(check, FALSE);
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+}
+
+// Keep the stored mode until the folder has been restored successfully.
+static gboolean remove_target(const char *path, char **message) {
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+    struct stat info;
+    gboolean removed = FALSE;
+
+    if (sqlite3_open_v2("permissions.db", &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK)
+        goto cleanup;
+
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK)
+        goto cleanup;
+
+    const char *sql = "DELETE FROM protected_targets WHERE path = ? RETURNING original_mode";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK ||
+        sqlite3_bind_text(stmt, 1, path, -1, SQLITE_TRANSIENT) != SQLITE_OK)
+        goto cleanup;
+
+    int rc = sqlite3_step(stmt);
+    if (rc == SQLITE_DONE)
+        *message = g_strdup("This folder is already absent from the database.");
+    if (rc != SQLITE_ROW)
+        goto cleanup;
+
+    mode_t original_mode = sqlite3_column_int(stmt, 0);
+    if (g_stat(path, &info) != 0) {
+        if (errno != ENOENT) {
+            *message = g_strdup(g_strerror(errno));
+            goto cleanup;
+        }
+    } else if ((info.st_mode & 07777) == 0 && g_chmod(path, original_mode) != 0) {
+        *message = g_strdup(g_strerror(errno));
+        goto cleanup;
+    }
+
+    if (sqlite3_step(stmt) == SQLITE_DONE &&
+        sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK)
+        removed = TRUE;
+
+cleanup:
+    if (!removed && *message == NULL)
+        *message = g_strdup(sqlite3_errmsg(db));
+    sqlite3_finalize(stmt);
+    sqlite3_close(db); 
+    return removed;
+}
+
+static void remove_selected(GtkButton *button, gpointer user_data) {
+    GtkListBox *list = GTK_LIST_BOX(user_data);
+    GtkListBoxRow *row = gtk_list_box_get_selected_row(list);
+    if (row == NULL)
+        return;
+
+    const char *path = gtk_label_get_text(GTK_LABEL(gtk_list_box_row_get_child(row)));
+    char *message = NULL;
+    int status = 0;
+    if (!g_spawn_command_line_sync("pgrep -x usbkeyd", NULL, NULL, &status, NULL) ||
+        !WIFEXITED(status) || WEXITSTATUS(status) != 1) {
+        message = g_strdup("Stop protection before removing folders.");
+    } else if (remove_target(path, &message)) {
+        refresh_folder_list(list);
+        return;
+    }
+
+    GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(button))),
+        GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", message);
+    g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_window_destroy), dialog);
+    gtk_window_present(GTK_WINDOW(dialog));
+    g_free(message);
+}
 
 static void on_folders_selected(GtkNativeDialog *chooser, int response, gpointer user_data) {
     (void)user_data;
@@ -28,7 +146,7 @@ static void on_folders_selected(GtkNativeDialog *chooser, int response, gpointer
     if (rc1!= SQLITE_OK) {
         fprintf(stderr, "Cannot open database: %s\n", sqlite3_errmsg(db));
         sqlite3_close(db);
-        return -1;
+        return;
     }
 
     //create and prepare the query
@@ -38,7 +156,7 @@ static void on_folders_selected(GtkNativeDialog *chooser, int response, gpointer
     if (rc2 != SQLITE_OK) {
         fprintf(stderr, "Failed to prepare statement: %s\n", sqlite3_errmsg(db));
         sqlite3_close(db);
-        return -1;
+        return;
     }
 
     //file info struct
@@ -74,6 +192,7 @@ static void on_folders_selected(GtkNativeDialog *chooser, int response, gpointer
     //close dependencies
     sqlite3_finalize(stmt);
     sqlite3_close(db);
+    refresh_folder_list(g_object_get_data(G_OBJECT(user_data), "folder-list"));
     g_object_unref(files);
     g_object_unref(chooser);
 }
@@ -164,6 +283,15 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
 
     //appends button to the box
     gtk_box_append(GTK_BOX(box), file_select);
+    GtkWidget *folder_list = gtk_list_box_new();
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(folder_list), GTK_SELECTION_SINGLE);
+    gtk_box_append(GTK_BOX(box), folder_list);
+    g_object_set_data(G_OBJECT(folder_list), "folder-check", file_check);
+    g_object_set_data(G_OBJECT(file_check), "folder-list", folder_list);
+    refresh_folder_list(GTK_LIST_BOX(folder_list));
+    GtkWidget *remove_button = gtk_button_new_with_label("Remove selected folder");
+    g_signal_connect(remove_button, "clicked", G_CALLBACK(remove_selected), folder_list);
+    gtk_box_append(GTK_BOX(box), remove_button);
     gtk_box_append(GTK_BOX(box), usb_select);
 
     //Displays all widgets in window
