@@ -4,6 +4,8 @@
 #include <errno.h>
 #include <sys/wait.h>
 #include <glib/gstdio.h>
+#include <libudev.h>
+#include <stdio.h>
 
 static void refresh_folder_list(GtkListBox *folder_list) {
     sqlite3 *db = NULL;
@@ -209,12 +211,110 @@ static void file_selector(GtkWidget *widget, gpointer user_data) {
      
 }
 
-static void usb_selector(GtkWidget *widget, gpointer user_data) {
-    //1. open drive selector -> receive VID PID and Serial from selected Drive 
-    //2. write those values to usb.conf
-    //3. check the box in the button
-    
+static gboolean save_usb_config(const char *drive_root)
+{
+    struct stat info;
+    if (stat(drive_root, &info) != 0)
+        return FALSE;
+
+    struct udev *udev = udev_new();
+    if (udev == NULL)
+        return FALSE;
+
+    struct udev_device *block =
+        udev_device_new_from_devnum(udev, 'b', info.st_dev);
+
+    if (block == NULL) {
+        udev_unref(udev);
+        return FALSE;
+    }
+
+    struct udev_device *usb =
+        udev_device_get_parent_with_subsystem_devtype(
+            block, "usb", "usb_device");
+
+    const char *vid = usb
+        ? udev_device_get_sysattr_value(usb, "idVendor") : NULL;
+    const char *pid = usb
+        ? udev_device_get_sysattr_value(usb, "idProduct") : NULL;
+    const char *serial = usb
+        ? udev_device_get_sysattr_value(usb, "serial") : NULL;
+
+    gboolean success = FALSE;
+
+    if (vid && pid && serial && serial[0] != '\0') {
+        FILE *config = fopen("usb.conf", "w");
+
+        if (config != NULL) {
+            int written = fprintf(config,
+                                  "VID=0x%s\nPID=0x%s\nSERIAL=%s\n",
+                                  vid, pid, serial);
+            int closed = fclose(config);
+            success = written >= 0 && closed == 0;
+        }
+    }
+
+    udev_device_unref(block);
+    udev_unref(udev);
+    return success;
 }
+
+static void show_usb_error(GtkWindow *parent)
+{
+    GtkWidget *dialog = gtk_message_dialog_new(
+        parent,
+        GTK_DIALOG_MODAL,
+        GTK_MESSAGE_ERROR,
+        GTK_BUTTONS_CLOSE,
+        "%s",
+        "Could not identify the USB drive or write usb.conf.");
+
+    g_signal_connect_swapped(dialog, "response",
+                             G_CALLBACK(gtk_window_destroy), dialog);
+    gtk_window_present(GTK_WINDOW(dialog));
+}
+
+static void usb_chooser_response(GtkNativeDialog *native_dialog,
+                                 int response,
+                                 gpointer user_data)
+{
+    GtkCheckButton *check_button = GTK_CHECK_BUTTON(user_data);
+    GtkWindow *parent = GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(check_button)));
+
+    if (response == GTK_RESPONSE_ACCEPT) {
+        GFile *selected_folder = gtk_file_chooser_get_file(
+            GTK_FILE_CHOOSER(native_dialog));
+        char *drive_root = selected_folder
+            ? g_file_get_path(selected_folder) : NULL;
+
+        if (drive_root == NULL || !save_usb_config(drive_root)) {
+            show_usb_error(parent);
+        } else {
+            gtk_check_button_set_active(check_button, TRUE);
+        }
+
+        g_free(drive_root);
+        g_clear_object(&selected_folder);
+    }
+
+    g_object_unref(native_dialog);
+}
+
+static void usb_selector(GtkWidget *widget, gpointer user_data)
+{
+    GtkWindow *parent = GTK_WINDOW(gtk_widget_get_root(widget));
+    GtkFileChooserNative *dialog = gtk_file_chooser_native_new(
+        "Choose the USB drive to use as the key",
+        parent,
+        GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
+        "Select Drive",
+        "Cancel");
+
+    g_signal_connect(dialog, "response",
+                     G_CALLBACK(usb_chooser_response), user_data);
+    gtk_native_dialog_show(GTK_NATIVE_DIALOG(dialog));
+}
+
 
 static void go_button_clicked(GtkWidget *widget,gpointer user_data){
     //1. if both boxes checked, allow to proceed
