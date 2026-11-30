@@ -7,3 +7,5 @@
 .*.cmd
 Module.symvers
 modules.order
+/permissions.db
+
