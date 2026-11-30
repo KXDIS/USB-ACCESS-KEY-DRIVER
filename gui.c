@@ -6,9 +6,12 @@ static void on_folders_selected(GtkNativeDialog *chooser, int response, gpointer
     (void)user_data;
     
     //print accept to console
-    if (response == GTK_RESPONSE_ACCEPT) {
-        g_print("Folder selection accepted\n");
+    if (response != GTK_RESPONSE_ACCEPT) {
+    g_object_unref(chooser);
+    return;
     }
+
+    g_print("Folder selection accepted\n");
 
     //get list of file paths
     GListModel *files = gtk_file_chooser_get_files(GTK_FILE_CHOOSER(chooser));
@@ -21,7 +24,7 @@ static void on_folders_selected(GtkNativeDialog *chooser, int response, gpointer
     sqlite3_stmt *stmt = NULL;
 
     //open the db
-    int rc1 = sqlite3_open_v2("permissions.db", &db, SQLITE_OPEN_READWRITE, NULL)
+    int rc1 = sqlite3_open_v2("permissions.db", &db, SQLITE_OPEN_READWRITE, NULL);
     if (rc1!= SQLITE_OK) {
         fprintf(stderr, "Cannot open database: %s\n", sqlite3_errmsg(db));
         sqlite3_close(db);
@@ -40,7 +43,7 @@ static void on_folders_selected(GtkNativeDialog *chooser, int response, gpointer
 
     //file info struct
     struct stat file_info;
-    int perm = NULL;
+    guint saved = 0;
 
     //loop through file selections and write to database
     for (int i = 0; i < count; i++) {
@@ -50,10 +53,28 @@ static void on_folders_selected(GtkNativeDialog *chooser, int response, gpointer
         char *path = g_file_get_path(folder);
         
         //get file permission for "path"
-        perm = stat(path, &file_info);
-        sqlite3_step(stmt);
+        stat(path, &file_info);
+        
+        //write the path and mode to the database for this row
+        sqlite3_bind_text(stmt, 1, path, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 2, file_info.st_mode & 07777);
+
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            fprintf(stderr, "Failed to read protected_targets: %s\n", sqlite3_errmsg(db));
+            break;
+        }
+        sqlite3_reset(stmt);
+        saved++;
+    }
+    // fill out check mark
+    if (count > 0 && saved == count) {
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(user_data), TRUE);
     }
 
+    //close dependencies
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    g_object_unref(files);
     g_object_unref(chooser);
 }
 
