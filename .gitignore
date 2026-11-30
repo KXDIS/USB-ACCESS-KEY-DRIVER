@@ -8,4 +8,5 @@
 Module.symvers
 modules.order
 /permissions.db
+/usb.conf
 

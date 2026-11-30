@@ -7,6 +7,34 @@
 #include <libudev.h>
 #include <stdio.h>
 
+
+static int initialize_database(void) {
+    sqlite3 *db = NULL;
+    int rc = sqlite3_open_v2("permissions.db", &db,
+                             SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
+
+    if (rc != SQLITE_OK) {
+        fprintf(stderr, "Cannot open database: %s\n", sqlite3_errmsg(db));
+        sqlite3_close(db);
+        return -1;
+    }
+
+    //creates table locally on first run
+    const char *sql = "CREATE TABLE IF NOT EXISTS protected_targets ("
+                      "path TEXT PRIMARY KEY NOT NULL, "
+                      "original_mode INTEGER NOT NULL)";
+
+    rc = sqlite3_exec(db, sql, NULL, NULL, NULL);
+    if (rc != SQLITE_OK) {
+        fprintf(stderr, "Cannot create protected_targets: %s\n", sqlite3_errmsg(db));
+        sqlite3_close(db);
+        return -1;
+    }
+
+    sqlite3_close(db);
+    return 0;
+}
+
 static void refresh_folder_list(GtkListBox *folder_list) {
     sqlite3 *db = NULL;
     sqlite3_stmt *stmt = NULL;
@@ -323,6 +351,9 @@ static void go_button_clicked(GtkWidget *widget,gpointer user_data){
 }
 
 static void on_activate(GtkApplication *app, gpointer user_data) {
+    
+    if (initialize_database() == -1) return;
+
     // Window
     GtkWidget *window = gtk_application_window_new(app);
     gtk_window_set_title(GTK_WINDOW(window), "PlugCrypt");
