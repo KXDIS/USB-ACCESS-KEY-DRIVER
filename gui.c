@@ -358,7 +358,7 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
     gtk_box_append(GTK_BOX(usb_row), usb_check);
     gtk_button_set_child(GTK_BUTTON(usb_select), usb_row);
     gtk_widget_set_size_request(usb_select, 240, 48);
-    g_signal_connect(usb_select, "clicked", G_CALLBACK(usb_selector),NULL);
+    g_signal_connect(usb_select, "clicked", G_CALLBACK(usb_selector), usb_check);
 
     //Go button
     GtkWidget *go_button = gtk_button_new_with_label("Go");
