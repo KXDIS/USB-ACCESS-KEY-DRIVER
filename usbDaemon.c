@@ -269,10 +269,6 @@ int main (int argc, char *argv[]){
     fprintf(stderr, "DAEMON: Could not start udev\n");
     return 1;
     }
-    
-
-    // TEMPORARY - lock when run - for testing
-    lock_files(entry_count);
 
     int last_access_allowed = 0;
 

@@ -344,10 +344,50 @@ static void usb_selector(GtkWidget *widget, gpointer user_data)
 }
 
 
-static void go_button_clicked(GtkWidget *widget,gpointer user_data){
-    //1. if both boxes checked, allow to proceed
-    //2. run start.sh
+static void go_button_clicked(GtkWidget *widget, gpointer user_data){
+
+    //bring file_check and usb_check into this function
+    GtkCheckButton *file_check = g_object_get_data(G_OBJECT(widget), "file-check");
+    GtkCheckButton *usb_check = g_object_get_data(G_OBJECT(widget), "usb-check");
     
+    // get checkbox booleans
+    bool file_selected = gtk_check_button_get_active(file_check);
+    bool usb_selected = gtk_check_button_get_active(usb_check);
+    
+    
+
+    // check if both checkboxes are true
+    if (file_selected == 1 && usb_selected == 1){
+        //run start script    
+        int status = system("bash ./start.sh");
+    
+        // check if script ran
+        if (status == -1){
+            g_printerr("CONFIG: Start script failed to load ");
+        }else {
+            g_printerr("CONFIG: Script finished with status: %d\n", status);
+        }
+        
+    } else if (file_selected == 0 && usb_selected == 1) {
+        g_printerr("CONFIG: Please select files before proceeding");
+    } else if (file_selected == 1 && usb_selected == 0){
+        g_printerr("CONFIG: Please select USB device before proceeding. ");
+    } else if (file_selected == 0 && usb_selected == 0){
+        g_printerr("CONFIG: Please select files and usb drive before proceeding.");
+    } else {
+        g_printerr("CONFIG: Unknown error occurred");
+    }
+    
+}
+
+static void stop_button_clicked(GtkButton *button, gpointer user_data){
+    (void)button;
+    (void)user_data;
+
+    int status = system("bash ./stop.sh");
+    if (status != 0){
+        g_printerr("CONFIG: Stop script failed\n");
+    }
 }
 
 static void on_activate(GtkApplication *app, gpointer user_data) {
@@ -397,14 +437,25 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
     g_signal_connect(go_button, "clicked", G_CALLBACK(go_button_clicked),NULL);
     GtkWidget *overlay = gtk_overlay_new();
     gtk_window_set_child(GTK_WINDOW(window), overlay);
+
+    // attach file_check and usb_check to the go button
+    g_object_set_data(G_OBJECT(go_button), "file-check", file_check);
+    g_object_set_data(G_OBJECT(go_button), "usb-check", usb_check);
    
 
-    // align go button to bottom right
-    gtk_widget_set_halign(go_button,GTK_ALIGN_END);
-    gtk_widget_set_valign(go_button,GTK_ALIGN_END);
-    gtk_widget_set_margin_end(go_button,16);
-    gtk_widget_set_margin_bottom(go_button,16);
-    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), go_button);
+    GtkWidget *stop_button = gtk_button_new_with_label("Stop");
+    gtk_widget_set_size_request(stop_button, 100, 48);
+    g_signal_connect(stop_button, "clicked", G_CALLBACK(stop_button_clicked), NULL);
+
+    // align Stop and Go to the bottom right
+    GtkWidget *button_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_append(GTK_BOX(button_row), stop_button);
+    gtk_box_append(GTK_BOX(button_row), go_button);
+    gtk_widget_set_halign(button_row, GTK_ALIGN_END);
+    gtk_widget_set_valign(button_row, GTK_ALIGN_END);
+    gtk_widget_set_margin_end(button_row, 16);
+    gtk_widget_set_margin_bottom(button_row, 16);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), button_row);
 
     // box for the two buttons
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
