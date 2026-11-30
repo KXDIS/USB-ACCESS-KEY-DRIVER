@@ -1,7 +1,68 @@
 #include <gtk/gtk.h>
+#include <sqlite3.h>
+#include <sys/stat.h>
+
+static void on_folders_selected(GtkNativeDialog *chooser, int response, gpointer user_data) {
+    (void)user_data;
+    
+    //print accept to console
+    if (response == GTK_RESPONSE_ACCEPT) {
+        g_print("Folder selection accepted\n");
+    }
+
+    //get list of file paths
+    GListModel *files = gtk_file_chooser_get_files(GTK_FILE_CHOOSER(chooser));
+    
+    //get file count
+    guint count = g_list_model_get_n_items(files);
+
+    //initialize the database  variables
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+
+    //open the db
+    int rc1 = sqlite3_open_v2("permissions.db", &db, SQLITE_OPEN_READWRITE, NULL)
+    if (rc1!= SQLITE_OK) {
+        fprintf(stderr, "Cannot open database: %s\n", sqlite3_errmsg(db));
+        sqlite3_close(db);
+        return -1;
+    }
+
+    //create and prepare the query
+    const char *sql = "INSERT INTO protected_targets (path, original_mode) "
+                  "VALUES (?, ?) ON CONFLICT(path) DO NOTHING;";
+    int rc2 = sqlite3_prepare_v2(db, sql,-1, &stmt, NULL);
+    if (rc2 != SQLITE_OK) {
+        fprintf(stderr, "Failed to prepare statement: %s\n", sqlite3_errmsg(db));
+        sqlite3_close(db);
+        return -1;
+    }
+
+    //file info struct
+    struct stat file_info;
+    int perm = NULL;
+
+    //loop through file selections and write to database
+    for (int i = 0; i < count; i++) {
+        
+        //create GFile object and store its path
+        GFile *folder = g_list_model_get_item(files, i);
+        char *path = g_file_get_path(folder);
+        
+        //get file permission for "path"
+        perm = stat(path, &file_info);
+        sqlite3_step(stmt);
+    }
+
+    g_object_unref(chooser);
+}
 
 static void file_selector(GtkWidget *widget, gpointer user_data) {
     //1. open the file selector -> recieve filepath inputs
+    GtkFileChooserNative *chooser = gtk_file_chooser_native_new("Select Directories to Lock", GTK_WINDOW(gtk_widget_get_root(widget)), GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "Select", "Cancel");
+    gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(chooser), TRUE);
+    g_signal_connect(chooser, "response", G_CALLBACK(on_folders_selected), user_data);
+    gtk_native_dialog_show(GTK_NATIVE_DIALOG(chooser));
     //2. write filepaths to the path column in db
     //3. get permission for each file path and write permission to the column
     //4. check the box in the button
@@ -15,7 +76,7 @@ static void usb_selector(GtkWidget *widget, gpointer user_data) {
     
 }
 
-static void go_button(GtkWidget *widget,gpointer user_data){
+static void go_button_clicked(GtkWidget *widget,gpointer user_data){
     //1. if both boxes checked, allow to proceed
     //2. run start.sh
     
@@ -62,7 +123,7 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
     //Go button
     GtkWidget *go_button = gtk_button_new_with_label("Go");
     gtk_widget_set_size_request(go_button, 100, 48);
-    g_signal_connect(go_button, "clicked", G_CALLBACK(go_button),NULL);
+    g_signal_connect(go_button, "clicked", G_CALLBACK(go_button_clicked),NULL);
     GtkWidget *overlay = gtk_overlay_new();
     gtk_window_set_child(GTK_WINDOW(window), overlay);
    
@@ -103,8 +164,4 @@ int main(int argc, char **argv) {
     return status;
  
 }
-/***************SCENES ****************
-1. Prompt User to insert their USB
-2. After USB inserted, Have a <...> seelct drive to use as key
-*/
 
