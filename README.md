@@ -1,5 +1,5 @@
 # PLUGCRYPT
-### This is a USB device driver that locks 
+### PlugCrypt uses a USB flash drive as a physical key to lock and unlock selected folders on Linux. 
 
 # HOW TO RUN
 
@@ -28,3 +28,5 @@ sudo reboot
 bash gui.sh
 ```
 ## NOTE: If this command errors in the VScode terminal, you will have to run this command in your OS's terminal (UBUNTU/KALI)
+
+This should start the front end and allow you to select the folders you would like to lock as well as the drive you want to use as the key.
